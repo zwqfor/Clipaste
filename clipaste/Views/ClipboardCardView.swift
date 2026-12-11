@@ -3,31 +3,33 @@ import SwiftUI
 
 struct ClipboardCardView: View {
     let item: ClipboardItem
-    @ObservedObject var viewModel: ClipboardViewModel
+    // ⚡️ 卡片不再整体观察 ViewModel：展示所需状态由父视图以值传入，
+    // viewModel 仅供动作回调使用，避免搜索/选中变化时全部可见卡片重渲染。
+    let viewModel: ClipboardViewModel
     var quickPasteIndex: Int? = nil
+    var isSelected: Bool = false
+    var searchHighlight: String = ""
+    var isQuickPasteModifierHeld: Bool = false
+    var quickPasteModifier: ModifierKey = .command
+    var isQuickLookPresented: Bool = false
+    var sharingTargetID: UUID? = nil
 
     @State private var isHovered = false
     @State private var richPreviewText: AttributedString?
     @State private var appIconDominantColorHex: String?
     @AppStorage("appAccentColor") private var appAccentColor: AppAccentColor = .defaultValue
 
-    private var isSelected: Bool {
-        viewModel.selectedItemIDs.contains(item.id)
-    }
-
     private var previewText: String {
         if let preview = item.previewText, !preview.isEmpty { return preview }
         return item.textPreview.isEmpty ? String(localized: "(Empty)") : item.textPreview
     }
-
-    private var searchHighlight: String { viewModel.activeSearchQuery }
 
     private var quickPasteNumber: Int? {
         quickPasteIndex.map { $0 + 1 }
     }
 
     private var showsQuickPasteBadge: Bool {
-        quickPasteNumber != nil && viewModel.isQuickPasteModifierHeld
+        quickPasteNumber != nil && isQuickPasteModifierHeld
     }
 
     private var richTextTaskKey: String {
@@ -43,7 +45,8 @@ struct ClipboardCardView: View {
             return storedColor
         }
 
-        if let iconColorHex = resolvedAppIcon?.dominantColorHex(),
+        // ⚡️ 回退主色走 bundleID 缓存，避免每次渲染同步做像素分析
+        if let iconColorHex = cachedAppIconDominantColorHex,
            let iconColor = Color(clipasteHex: iconColorHex) {
             return iconColor
         }
@@ -69,16 +72,16 @@ struct ClipboardCardView: View {
         52
     }
 
-    private var resolvedAppIcon: NSImage? {
+    private var cachedAppIconDominantColorHex: String? {
         if let icon = item.appIcon {
-            return icon
+            return icon.dominantColorHex()
         }
 
         guard let bundleIdentifier = item.sourceBundleIdentifier else {
             return nil
         }
 
-        return AppIconManager.shared.getIcon(for: bundleIdentifier)
+        return AppIconManager.shared.dominantColorHex(for: bundleIdentifier)
     }
 
     // MARK: - Body
@@ -102,7 +105,7 @@ struct ClipboardCardView: View {
             if let quickPasteIndex {
                 QuickPasteShortcutHost(
                     shortcutIndex: quickPasteIndex,
-                    modifierKey: viewModel.quickPasteModifier
+                    modifierKey: quickPasteModifier
                 ) {
                     viewModel.pasteToActiveApp(item: item)
                 }
@@ -111,7 +114,7 @@ struct ClipboardCardView: View {
         .overlay(alignment: .bottomTrailing) {
             if let quickPasteNumber, showsQuickPasteBadge {
                 QuickPasteShortcutBadge(
-                    modifierKey: viewModel.quickPasteModifier,
+                    modifierKey: quickPasteModifier,
                     number: quickPasteNumber,
                     color: .secondary
                 )
@@ -133,9 +136,9 @@ struct ClipboardCardView: View {
         // 空格键 QuickLook 气泡（箭头朝下，挂在卡片顶部）
         .popover(
             isPresented: Binding(
-                get: { viewModel.quickLookItem?.id == item.id },
+                get: { isQuickLookPresented },
                 set: { isShowing in
-                    if !isShowing, viewModel.quickLookItem?.id == item.id {
+                    if !isShowing, isQuickLookPresented {
                         viewModel.dismissQuickLook()
                     }
                 }
@@ -145,7 +148,7 @@ struct ClipboardCardView: View {
             ClipboardQuickLookView(item: item, viewModel: viewModel)
         }
         // 分享锚点：用 background 捕获 NSView + onChange 触发分享
-        .modifier(OptionalShareModifier(item: item, viewModel: viewModel))
+        .modifier(OptionalShareModifier(item: item, viewModel: viewModel, sharingTargetID: sharingTargetID))
         .task(id: richTextTaskKey) {
             await refreshRichPreviewText()
         }
@@ -183,7 +186,7 @@ struct ClipboardCardView: View {
             }
             .multilineTextAlignment(.trailing)
             .fixedSize(horizontal: true, vertical: false)
-            .help(item.timestamp.formatted(date: .complete, time: .standard))
+            .help(item.timestamp.fullTooltipString)
         }
         .padding(.leading, 8)
         .padding(.trailing, 12)
@@ -214,7 +217,7 @@ struct ClipboardCardView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 6))
 
                     ClipboardFileThumbnailView(fileURL: fileURL, maxPixelSize: 480) {
-                        Image(nsImage: NSWorkspace.shared.icon(forFile: displayPath))
+                        Image(nsImage: FileIconCache.icon(forFile: displayPath))
                             .resizable()
                             .aspectRatio(contentMode: .fit)
                             .frame(width: 64, height: 64)
@@ -225,7 +228,7 @@ struct ClipboardCardView: View {
             } else {
                 // ── 文件类型：系统原生图标 + 文件名 + 路径 ──────────────────
                 VStack(spacing: 8) {
-                    Image(nsImage: NSWorkspace.shared.icon(forFile: displayPath))
+                    Image(nsImage: FileIconCache.icon(forFile: displayPath))
                         .resizable()
                         .aspectRatio(contentMode: .fit)
                         .frame(width: 64, height: 64)

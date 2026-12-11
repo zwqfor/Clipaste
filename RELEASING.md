@@ -42,7 +42,7 @@ If the tag matches `vX.Y` or `vX.Y.Z`, the release build writes that value into 
 Optional:
 
 - `BUILD_PROVISION_PROFILE_BASE64`
-  Base64-encoded provisioning profile. Use this only if automatic signing cannot fetch the required profile for CloudKit/iCloud entitlements.
+  Base64-encoded provisioning profile. Use this only if automatic signing cannot fetch the required profile.
 - `HOMEBREW_TAP_GITHUB_TOKEN`
   Personal access token with `repo` scope for pushing updates to `gangz1o/homebrew-clipaste`.
 
@@ -75,6 +75,6 @@ Paste the result into `APPLE_API_KEY_BASE64`.
 - The release script also creates a signed `.zip` update archive for Sparkle and notarizes the exported `.app` before zipping it.
 - Sparkle feed artifacts are published to the `update-feed` branch and served from `https://raw.githubusercontent.com/gangz1o/Clipaste/update-feed/appcast.xml`.
 - Homebrew tap updates are pushed to `https://github.com/gangz1o/homebrew-clipaste`.
-- The project currently ships with iCloud entitlements in `clipaste/clipaste.entitlements` and `clipaste/clipaste-release.entitlements`.
+- The entitlements files (`clipaste/clipaste.entitlements` and `clipaste/clipaste-release.entitlements`) only declare temporary mach-lookup exceptions; no iCloud capability is required.
 - If automatic provisioning fails on CI, provide `BUILD_PROVISION_PROFILE_BASE64`.
 - This document is maintainer-focused. Open-source contributors do not need release secrets to build the app locally.

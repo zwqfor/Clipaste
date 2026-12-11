@@ -23,7 +23,6 @@ Its core goal is simple: **stay fast, smooth, and memory-efficient even when cli
 - 🐸 Automatically recognizes image content and supports searching
 - 🔄 Imports history from **Paste**, **PasteNow**, and **iCopy**
 - ↔️ Supports both horizontal and vertical layouts
-- ☁️ Optional iCloud / CloudKit sync
 - 🆓 Free and open source
 
 ## 🧩 Preview
@@ -74,7 +73,6 @@ The goal is simple: switch without losing your existing history.
 
 - **SwiftUI** for the interface
 - **SwiftData** for storage and migration
-- **CloudKit** for optional sync
 - Native macOS app architecture
 
 ## 🖥️ Requirements
@@ -104,13 +102,12 @@ brew upgrade --cask gangz1o-clipaste
 ## 🛠️ Build
 
 1. Open `clipaste.xcodeproj` in Xcode
-2. Select your own signing team if you want to run the app with iCloud / push entitlements
+2. Select your own signing team
 3. Build and run
 
 If you fork this project and want to distribute your own build, you will also need your own:
 
 - Bundle identifier
-- iCloud container
 - Apple signing configuration
 
 ## 🚢 Releases

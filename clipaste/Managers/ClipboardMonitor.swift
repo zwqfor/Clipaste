@@ -10,8 +10,8 @@ final class ClipboardMonitor {
     private var lastChangeCount: Int = 0
     private var monitoringTask: Task<Void, Never>?
     nonisolated(unsafe) private var defaultsObserver: NSObjectProtocol?
-    private let fileURLType = NSPasteboard.PasteboardType("public.file-url")
-    private let utf8PlainTextType = NSPasteboard.PasteboardType("public.utf8-plain-text")
+    private static let fileURLType = NSPasteboard.PasteboardType("public.file-url")
+    private static let utf8PlainTextType = NSPasteboard.PasteboardType("public.utf8-plain-text")
     private var isMonitoringLifecycleActive = false
     private var isMonitoringPaused = false
     private var pollingInterval: TimeInterval
@@ -135,60 +135,73 @@ final class ClipboardMonitor {
     }
 
     private func processPasteboardItems() {
+        // ⚡️ 主线程只做轻量捕获：来源 App 信息 + pasteboardItems 引用。
+        // 大二进制读取、哈希、富文本归档构建、磁盘图片加载全部移到后台任务，
+        // 避免复制大图/文件时卡顿主线程。
         let sourceApplication = NSWorkspace.shared.frontmostApplication
         let appID = sourceApplication?.bundleIdentifier
         let appName = sourceApplication?.localizedName
-        let sourceAppIconData = sourceApplication?.icon?.tiffRepresentation
 
         if let appID, ignoredBundleIdentifiers.contains(appID) {
             return
         }
 
         guard let pasteboardItems = pasteboard.pasteboardItems, !pasteboardItems.isEmpty else { return }
-        var recordPayloads: [ClipboardRecordPayload] = []
-        var imagePayloads: [ClipboardImagePayload] = []
-
-        for pasteboardItem in pasteboardItems {
-            let textPayload = makeTextPayload(from: pasteboardItem, appID: appID, appName: appName)
-
-            if let imageData = imageData(from: pasteboardItem) {
-                if let textPayload, shouldPreferTextPayload(textPayload, overImageFrom: pasteboardItem) {
-                    recordPayloads.append(textPayload)
-                } else {
-                    imagePayloads.append(ClipboardImagePayload(data: imageData, appID: appID, appName: appName))
-                }
-                continue
-            }
-
-            if let imageData = imageDataFromFileURL(from: pasteboardItem) {
-                imagePayloads.append(ClipboardImagePayload(data: imageData, appID: appID, appName: appName))
-                continue
-            }
-
-            if let payload = makeFileURLPayload(from: pasteboardItem, appID: appID, appName: appName) {
-                recordPayloads.append(payload)
-                continue
-            }
-
-            if let payload = textPayload {
-                recordPayloads.append(payload)
-            }
-        }
-
-        guard imagePayloads.isEmpty == false || recordPayloads.isEmpty == false else {
-            return
-        }
+        let itemsBox = PasteboardItemsBox(items: pasteboardItems)
+        let capturedChangeCount = pasteboard.changeCount
 
         Task.detached(priority: .userInitiated) {
+            var recordPayloads: [ClipboardRecordPayload] = []
+            var imagePayloads: [ClipboardImagePayload] = []
+
+            for pasteboardItem in itemsBox.items {
+                let textPayload = Self.makeTextPayload(from: pasteboardItem, appID: appID, appName: appName)
+
+                if let imageData = Self.imageData(from: pasteboardItem) {
+                    if let textPayload, Self.shouldPreferTextPayload(textPayload, overImageFrom: pasteboardItem) {
+                        recordPayloads.append(textPayload)
+                    } else {
+                        imagePayloads.append(ClipboardImagePayload(data: imageData, appID: appID, appName: appName))
+                    }
+                    continue
+                }
+
+                if let imageData = Self.imageDataFromFileURL(from: pasteboardItem) {
+                    imagePayloads.append(ClipboardImagePayload(data: imageData, appID: appID, appName: appName))
+                    continue
+                }
+
+                if let payload = Self.makeFileURLPayload(from: pasteboardItem, appID: appID, appName: appName) {
+                    recordPayloads.append(payload)
+                    continue
+                }
+
+                if let payload = textPayload {
+                    recordPayloads.append(payload)
+                }
+            }
+
+            guard imagePayloads.isEmpty == false || recordPayloads.isEmpty == false else {
+                return
+            }
+
+            // pasteboardItems 是 poll 时刻捕获的快照副本，后台读取其数据安全。
+            // 即便此刻剪贴板已再次变化，也照常入库保留本次快照——丢弃会导致快速连续复制时
+            // 前一条记录永久丢失（用户可感知的功能退化）；新内容由下一轮轮询捕获。
+            // 这里仅在变化时记一条诊断，绝不丢弃。
+            if NSPasteboard.general.changeCount != capturedChangeCount {
+                print("ℹ️ [ClipboardMonitor] 后台处理期间剪贴板已更新，仍保留本次快照入库")
+            }
+
             await Self.persistCapturedPayloads(
                 recordPayloads: recordPayloads,
                 imagePayloads: imagePayloads,
-                sourceAppIconData: sourceAppIconData
+                appID: appID
             )
         }
     }
 
-    private func makeFileURLPayload(
+    private nonisolated static func makeFileURLPayload(
         from pasteboardItem: NSPasteboardItem,
         appID: String?,
         appName: String?
@@ -209,7 +222,7 @@ final class ClipboardMonitor {
         )
     }
 
-    private func makeTextPayload(
+    private nonisolated static func makeTextPayload(
         from pasteboardItem: NSPasteboardItem,
         appID: String?,
         appName: String?
@@ -247,11 +260,11 @@ final class ClipboardMonitor {
     /// 录入期智能嗅探引擎：判断文本的真实语义类型。
     /// 优先级：link → code → text 兜底。
     /// ⚠️ 架构红线：此方法仅在录入时执行一次，结果持久化入库，UI 层绝不做运行时判断。
-    private static func sniffTextType(_ text: String) -> ClipboardContentType {
+    private nonisolated static func sniffTextType(_ text: String) -> ClipboardContentType {
         ClipboardContentClassifier.classify(text)
     }
 
-    private func imageData(from pasteboardItem: NSPasteboardItem) -> Data? {
+    private nonisolated static func imageData(from pasteboardItem: NSPasteboardItem) -> Data? {
         if let pngData = pasteboardItem.data(forType: .png) {
             return pngData
         }
@@ -263,12 +276,12 @@ final class ClipboardMonitor {
         return nil
     }
 
-    private func imageDataFromFileURL(from pasteboardItem: NSPasteboardItem) -> Data? {
+    private nonisolated static func imageDataFromFileURL(from pasteboardItem: NSPasteboardItem) -> Data? {
         guard let fileURLString = pasteboardItem.string(forType: fileURLType) else { return nil }
         return ClipboardFileReference.loadImageData(from: fileURLString)
     }
 
-    private func shouldPreferTextPayload(
+    private nonisolated static func shouldPreferTextPayload(
         _ payload: ClipboardRecordPayload,
         overImageFrom pasteboardItem: NSPasteboardItem
     ) -> Bool {
@@ -305,9 +318,12 @@ final class ClipboardMonitor {
     private nonisolated static func persistCapturedPayloads(
         recordPayloads: [ClipboardRecordPayload],
         imagePayloads: [ClipboardImagePayload],
-        sourceAppIconData: Data?
+        appID: String?
     ) async {
-        let appIconDominantColorHex = sourceAppIconData.flatMap(Self.extractDominantColorHex(from:))
+        // ⚡️ 主色按 bundleID 缓存，同一 App 反复复制时不再重复解码计算
+        let appIconDominantColorHex = appID.flatMap {
+            AppIconManager.shared.dominantColorHex(for: $0)
+        }
 
         for imagePayload in imagePayloads {
             await persistImagePayload(
@@ -397,16 +413,11 @@ final class ClipboardMonitor {
             StorageManager.shared.processSyntaxHighlight(hash: payload.hash, text: text)
         }
     }
+}
 
-    private nonisolated static func extractDominantColorHex(from iconData: Data) -> String? {
-        autoreleasepool {
-            guard let image = NSImage(data: iconData) else {
-                return nil
-            }
-
-            return image.dominantColorHex()
-        }
-    }
+/// NSPasteboardItem 的读取是线程安全的；用轻量包装跨越并发边界传递。
+private struct PasteboardItemsBox: @unchecked Sendable {
+    let items: [NSPasteboardItem]
 }
 
 private extension ClipboardMonitor {

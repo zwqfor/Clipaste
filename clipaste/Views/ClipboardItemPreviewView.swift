@@ -205,7 +205,7 @@ struct ClipboardItemPreviewView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 8))
                         
                         ClipboardFileThumbnailView(fileURL: fileURL, maxPixelSize: isCompact ? 300 : 480) {
-                            Image(nsImage: NSWorkspace.shared.icon(forFile: displayPath))
+                            Image(nsImage: FileIconCache.icon(forFile: displayPath))
                                 .resizable()
                                 .aspectRatio(contentMode: .fit)
                                 .frame(width: 64, height: 64)
@@ -216,7 +216,7 @@ struct ClipboardItemPreviewView: View {
                 } else {
                     // Show file icon and details
                     VStack(spacing: 12) {
-                        Image(nsImage: NSWorkspace.shared.icon(forFile: displayPath))
+                        Image(nsImage: FileIconCache.icon(forFile: displayPath))
                             .resizable()
                             .aspectRatio(contentMode: .fit)
                             .frame(width: isCompact ? 64 : 80, height: isCompact ? 64 : 80)

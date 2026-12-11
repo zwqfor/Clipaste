@@ -3,7 +3,14 @@ import SwiftUI
 
 extension ClipboardViewModel {
     var displayedItems: [ClipboardItem] {
-        displayedItemIDs.compactMap(item(for:))
+        if displayedItemsCacheValid {
+            return cachedDisplayedItems
+        }
+
+        let resolved = displayedItemIDs.compactMap(item(for:))
+        cachedDisplayedItems = resolved
+        displayedItemsCacheValid = true
+        return resolved
     }
 
     func item(for id: UUID) -> ClipboardItem? {
@@ -90,6 +97,12 @@ extension ClipboardViewModel {
 extension ClipboardViewModel {
     func refreshDisplayedItemsFromCurrentScope() {
         let query = activeSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // ⚡️ 无筛选/无搜索的常见情形走快路径，避免逐条谓词判断
+        if currentFilter == nil, selectedBuiltInGroup == nil, selectedGroupId == nil, query.isEmpty {
+            displayedItemIDs = items.map(\.id)
+            return
+        }
 
         displayedItemIDs = items.compactMap { item in
             guard matchesCurrentDisplayScope(item, query: query) else {

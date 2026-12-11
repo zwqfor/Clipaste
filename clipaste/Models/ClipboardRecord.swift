@@ -26,6 +26,14 @@ final class ClipboardRecord {
     @Attribute(.externalStorage) var rtfData: Data? // 预览/编辑使用的 RTF（原始 RTF 或后台回退生成）
     @Attribute(.externalStorage) var richTextArchiveData: Data? // 原始富格式集合（HTML/RTF/RTFD/Tabular Text）
 
+    // ⚡️ 性能关键：二进制存在性的轻量标记列。
+    // externalStorage 属性一经访问就会把整个外部文件读入内存，
+    // 列表/快照路径只允许读这些 Bool 标记，绝不访问 blob 本体判空。
+    // 写入/更新 blob 的所有路径必须同步维护标记；旧数据由启动期 repairBinaryPresenceFlagsIfNeeded 一次性回填。
+    var hasImageData: Bool = false
+    var hasPreviewImage: Bool = false
+    var hasRTF: Bool = false
+
     init(
         id: UUID = UUID(),
         timestamp: Date = Date(),
@@ -69,5 +77,8 @@ final class ClipboardRecord {
         self.isPinned = isPinned
         self.rtfData = rtfData
         self.richTextArchiveData = richTextArchiveData
+        self.hasImageData = imageData != nil
+        self.hasPreviewImage = previewImageData != nil
+        self.hasRTF = rtfData != nil
     }
 }

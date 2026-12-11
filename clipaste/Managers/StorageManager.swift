@@ -108,8 +108,9 @@ actor ClipboardSearcher {
                 appName: record.appLocalizedName ?? "Unknown App",
                 timestamp: record.timestamp,
                 plainText: truncatedText,
-                hasPreviewImage: record.previewImageData != nil,
-                hasImageData: record.imageData != nil,
+                // ⚡️ 只读轻量标记列；访问 externalStorage 属性判空会触发整文件加载
+                hasPreviewImage: record.hasPreviewImage,
+                hasImageData: record.hasImageData,
                 imageUTType: record.imageUTType,
                 imagePixelWidth: record.imagePixelWidth,
                 imagePixelHeight: record.imagePixelHeight,
@@ -120,7 +121,7 @@ actor ClipboardSearcher {
                 linkTitle: record.linkTitle,
                 linkIconData: record.linkIconData,
                 isPinned: record.isPinned,
-                hasRTF: record.rtfData != nil
+                hasRTF: record.hasRTF
             )
         }
 
@@ -164,19 +165,6 @@ final class StorageManager {
         await Task.detached(priority: .userInitiated) {
             await operation()
         }.value
-    }
-
-    nonisolated
-    func fetchItemsInBackground(
-        searchText: String,
-        container: ModelContainer,
-        fetchLimit: Int? = nil,
-        offset: Int = 0
-    ) async -> [ClipboardItem] {
-        await detachedRead {
-            let searcher = ClipboardSearcher(modelContainer: container)
-            return await searcher.searchAndMap(searchText: searchText, fetchLimit: fetchLimit, offset: offset)
-        }
     }
 
     nonisolated
@@ -488,6 +476,10 @@ final class StorageManager {
         await storeActor.repairTextClassificationsIfNeeded()
     }
 
+    func repairBinaryPresenceFlagsIfNeeded() async -> Int? {
+        await storeActor.repairBinaryPresenceFlagsIfNeeded()
+    }
+
     func fetchDistinctAppBundleIDsForColorRepair() async -> [String] {
         await storeActor.fetchDistinctAppBundleIDsForColorRepair()
     }
@@ -676,6 +668,7 @@ actor ClipboardStoreActor {
                 return
             }
             record.rtfData = rtfData
+            record.hasRTF = true
             try? modelContext.save()
         }
     }
@@ -753,8 +746,9 @@ actor ClipboardStoreActor {
             appName: record.appLocalizedName ?? "Unknown App",
             timestamp: record.timestamp,
             plainText: truncatedText,
-            hasPreviewImage: record.previewImageData != nil,
-            hasImageData: record.imageData != nil,
+            // ⚡️ 只读轻量标记列，避免 externalStorage 判空触发整文件加载
+            hasPreviewImage: record.hasPreviewImage,
+            hasImageData: record.hasImageData,
             imageUTType: record.imageUTType,
             imagePixelWidth: record.imagePixelWidth,
             imagePixelHeight: record.imagePixelHeight,
@@ -765,7 +759,7 @@ actor ClipboardStoreActor {
             linkTitle: record.linkTitle,
             linkIconData: record.linkIconData,
             isPinned: record.isPinned,
-            hasRTF: record.rtfData != nil
+            hasRTF: record.hasRTF
         )
     }
 
@@ -798,11 +792,12 @@ actor ClipboardStoreActor {
         imageData: Data?,
         imageMetadata: ClipboardImageMetadata?
     ) {
-        let descriptor = FetchDescriptor<ClipboardRecord>(
+        var descriptor = FetchDescriptor<ClipboardRecord>(
             predicate: #Predicate<ClipboardRecord> { record in
                 record.contentHash == hash
             }
         )
+        descriptor.fetchLimit = 1
 
         do {
             let now = Date()
@@ -827,12 +822,16 @@ actor ClipboardStoreActor {
                     richTextArchiveData: richTextArchiveData
                 )
 
-                if let previewImageData {
+                // ⚡️ hash 相同即内容相同：已有 blob 不重写，只在缺失时补齐，
+                // 避免重复复制同一张大图时反复重写外部存储文件。
+                if let previewImageData, existingRecord.hasPreviewImage == false {
                     existingRecord.previewImageData = previewImageData
+                    existingRecord.hasPreviewImage = true
                 }
 
-                if let imageData {
+                if let imageData, existingRecord.hasImageData == false {
                     existingRecord.imageData = imageData
+                    existingRecord.hasImageData = true
                 }
 
                 if let imageMetadata {
@@ -1036,7 +1035,12 @@ actor ClipboardStoreActor {
     }
 
     func deleteGroup(id: String) {
-        let recordDescriptor = FetchDescriptor<ClipboardRecord>()
+        // ⚡️ 谓词收窄：只拉取可能属于该分组的记录，避免全表扫描 + 逐条 JSON 解码
+        let recordDescriptor = FetchDescriptor<ClipboardRecord>(
+            predicate: #Predicate<ClipboardRecord> { record in
+                record.groupId == id || record.groupIdsRaw?.contains(id) == true
+            }
+        )
         if let records = try? modelContext.fetch(recordDescriptor) {
             for record in records {
                 var groupIDs = normalizedGroupIDs(primaryGroupID: record.groupId, groupIdsRaw: record.groupIdsRaw)
@@ -1136,6 +1140,7 @@ actor ClipboardStoreActor {
                 record.plainText = newText
                 if newRTFData != nil || newRichTextArchiveData != nil {
                     record.rtfData = newRTFData
+                    record.hasRTF = newRTFData != nil
                     record.richTextArchiveData = newRichTextArchiveData
                         ?? newRTFData.flatMap { ClipboardRichTextArchive.fromRTFData($0)?.encodedData() }
                 }
@@ -1226,6 +1231,66 @@ actor ClipboardStoreActor {
         } catch {
             print("❌ [ClipboardStoreActor] 修复文本分类失败: \(error)")
             return 0
+        }
+    }
+
+    /// 一次性回填：为旧数据补齐二进制存在性标记。
+    /// 成功返回修复条数；中途失败返回 nil（调用方据此不写版本键，下次启动重试）。
+    /// 先一次性投影轻量 ID 列表（不加载 blob），再按 ID 分批 IN 查询，
+    /// 避免 OFFSET 分页在非唯一排序键上重复排序/漏记录；
+    /// 全程使用 actor 自身上下文 + 批间 rollback 重新故障化对象释放 blob，
+    /// 杜绝兄弟上下文写入被本上下文脏对象覆盖。
+    func repairBinaryPresenceFlagsIfNeeded() -> Int? {
+        let batchSize = 50
+
+        do {
+            var idDescriptor = FetchDescriptor<ClipboardRecord>()
+            idDescriptor.propertiesToFetch = [\.id]
+            let allIDs = try modelContext.fetch(idDescriptor).map { $0.id }
+            guard allIDs.isEmpty == false else { return 0 }
+
+            var repairedCount = 0
+            var index = 0
+            while index < allIDs.count {
+                let batchIDs = Array(allIDs[index ..< min(index + batchSize, allIDs.count)])
+                index += batchIDs.count
+
+                let descriptor = FetchDescriptor<ClipboardRecord>(
+                    predicate: #Predicate<ClipboardRecord> { record in
+                        batchIDs.contains(record.id)
+                    }
+                )
+                let records = try modelContext.fetch(descriptor)
+
+                for record in records {
+                    // 纯本地库：标记直接对齐 blob 的真实存在性（两端都可纠正）。
+                    let newHasImage = record.imageData != nil
+                    let newHasPreview = record.previewImageData != nil
+                    let newHasRTF = record.rtfData != nil
+
+                    guard record.hasImageData != newHasImage
+                        || record.hasPreviewImage != newHasPreview
+                        || record.hasRTF != newHasRTF else {
+                        continue
+                    }
+
+                    record.hasImageData = newHasImage
+                    record.hasPreviewImage = newHasPreview
+                    record.hasRTF = newHasRTF
+                    repairedCount += 1
+                }
+
+                if modelContext.hasChanges {
+                    try modelContext.save()
+                }
+                // 批间重新故障化已注册对象，释放本批加载的 blob，控制内存峰值
+                modelContext.rollback()
+            }
+
+            return repairedCount
+        } catch {
+            print("❌ [ClipboardStoreActor] 回填二进制标记失败: \(error)")
+            return nil
         }
     }
 
@@ -1358,8 +1423,15 @@ actor ClipboardStoreActor {
                 existingRecord.appLocalizedName = incomingRecord.appLocalizedName ?? existingRecord.appLocalizedName
                 existingRecord.appIconDominantColorHex = incomingRecord.appIconDominantColorHex ?? existingRecord.appIconDominantColorHex
                 existingRecord.plainText = incomingRecord.plainText ?? existingRecord.plainText
-                existingRecord.previewImageData = incomingRecord.previewImageData ?? existingRecord.previewImageData
-                existingRecord.imageData = incomingRecord.imageData ?? existingRecord.imageData
+                // ⚡️ 只在 incoming 非 nil 时写 blob，避免读取 existing 的 externalStorage 属性
+                if let incomingPreview = incomingRecord.previewImageData {
+                    existingRecord.previewImageData = incomingPreview
+                    existingRecord.hasPreviewImage = true
+                }
+                if let incomingImage = incomingRecord.imageData {
+                    existingRecord.imageData = incomingImage
+                    existingRecord.hasImageData = true
+                }
                 existingRecord.imageUTType = incomingRecord.imageUTType ?? existingRecord.imageUTType
                 existingRecord.imageByteCount = incomingRecord.imageByteCount ?? existingRecord.imageByteCount
                 existingRecord.imagePixelWidth = incomingRecord.imagePixelWidth ?? existingRecord.imagePixelWidth
@@ -1367,8 +1439,13 @@ actor ClipboardStoreActor {
                 existingRecord.customTitle = incomingRecord.customTitle ?? existingRecord.customTitle
                 existingRecord.linkTitle = incomingRecord.linkTitle ?? existingRecord.linkTitle
                 existingRecord.linkIconData = incomingRecord.linkIconData ?? existingRecord.linkIconData
-                existingRecord.rtfData = incomingRecord.rtfData ?? existingRecord.rtfData
-                existingRecord.richTextArchiveData = incomingRecord.richTextArchiveData ?? existingRecord.richTextArchiveData
+                if let incomingRTF = incomingRecord.rtfData {
+                    existingRecord.rtfData = incomingRTF
+                    existingRecord.hasRTF = true
+                }
+                if let incomingArchive = incomingRecord.richTextArchiveData {
+                    existingRecord.richTextArchiveData = incomingArchive
+                }
                 existingRecord.isPinned = existingRecord.isPinned || incomingRecord.isPinned
 
                 var mergedGroupIDs = normalizedGroupIDs(
@@ -1433,7 +1510,14 @@ actor ClipboardStoreActor {
     }
 
     func loadPreviewImageData(id: UUID) -> Data? {
-        fetchStoredRecord(id: id)?.previewImageData
+        guard let record = fetchStoredRecord(id: id) else { return nil }
+        let data = record.previewImageData
+        // ⚡️ 外部文件丢失/损坏时读回 nil：在加载现场回写标记，避免永久漂移
+        if data == nil, record.hasPreviewImage {
+            record.hasPreviewImage = false
+            persistBinaryFlagRepair(for: record)
+        }
+        return data
     }
 
     func loadPlainText(id: UUID) -> String? {
@@ -1449,28 +1533,60 @@ actor ClipboardStoreActor {
             return nil
         }
 
+        let rtfData = record.rtfData
+        if rtfData == nil, record.hasRTF {
+            record.hasRTF = false
+            persistBinaryFlagRepair(for: record)
+        }
+
         return ClipboardPasteRecord(
             id: record.id,
             typeRawValue: record.typeRawValue,
             plainText: record.plainText,
-            rtfData: record.rtfData,
+            rtfData: rtfData,
             richTextArchiveData: record.richTextArchiveData
         )
     }
 
     func loadOriginalImageData(id: UUID) -> Data? {
-        fetchStoredRecord(id: id)?.imageData
+        guard let record = fetchStoredRecord(id: id) else { return nil }
+        let data = record.imageData
+        if data == nil, record.hasImageData {
+            record.hasImageData = false
+            persistBinaryFlagRepair(for: record)
+        }
+        return data
     }
 
     func loadImageData(id: UUID) -> Data? {
-        if let record = fetchStoredRecord(id: id) {
-            return record.imageData ?? record.previewImageData
+        guard let record = fetchStoredRecord(id: id) else { return nil }
+        let image = record.imageData
+        let preview = image == nil ? record.previewImageData : nil
+
+        var changed = false
+        if image == nil, record.hasImageData {
+            record.hasImageData = false
+            changed = true
         }
-        return nil
+        if image == nil, preview == nil, record.hasPreviewImage {
+            record.hasPreviewImage = false
+            changed = true
+        }
+        if changed {
+            persistBinaryFlagRepair(for: record)
+        }
+
+        return image ?? preview
     }
 
     func loadRTFData(id: UUID) -> Data? {
-        fetchStoredRecord(id: id)?.rtfData
+        guard let record = fetchStoredRecord(id: id) else { return nil }
+        let data = record.rtfData
+        if data == nil, record.hasRTF {
+            record.hasRTF = false
+            persistBinaryFlagRepair(for: record)
+        }
+        return data
     }
 
     func loadImageUTType(id: UUID) -> String? {
@@ -1500,11 +1616,13 @@ private extension ClipboardStoreActor {
 
         guard shouldRetainTextRepresentations else {
             record.rtfData = nil
+            record.hasRTF = false
             record.richTextArchiveData = nil
             return
         }
 
         record.rtfData = rtfData
+        record.hasRTF = rtfData != nil
         record.richTextArchiveData = richTextArchiveData
             ?? rtfData.flatMap { ClipboardRichTextArchive.fromRTFData($0)?.encodedData() }
     }
@@ -1515,5 +1633,18 @@ private extension ClipboardStoreActor {
         )
         descriptor.fetchLimit = 1
         return try? modelContext.fetch(descriptor).first
+    }
+
+    /// 标记回写后落库并通知 UI 刷新（enrichment 不触发重排序）
+    func persistBinaryFlagRepair(for record: ClipboardRecord) {
+        try? modelContext.save()
+        NotificationCenter.default.post(
+            name: .clipboardRecordDidChange,
+            object: nil,
+            userInfo: [
+                "contentHash": record.contentHash,
+                "kind": ClipboardRecordChangeKind.enrichment.rawValue
+            ]
+        )
     }
 }

@@ -4,7 +4,8 @@ import SwiftUI
 
 struct ClipboardItemActionModifier: ViewModifier {
     let item: ClipboardItem
-    @ObservedObject var viewModel: ClipboardViewModel
+    // ⚡️ 仅在手势回调中使用 viewModel，无需观察其发布状态
+    let viewModel: ClipboardViewModel
 
     func body(content: Content) -> some View {
         content
@@ -31,7 +32,8 @@ extension View {
 /// Handles ClipboardCardView which has an optional viewModel and a legacy onSelect callback.
 struct ClipboardCardActionModifier: ViewModifier {
     let item: ClipboardItem
-    @ObservedObject var viewModel: ClipboardViewModel
+    // ⚡️ 仅在手势回调中使用 viewModel，无需观察其发布状态
+    let viewModel: ClipboardViewModel
 
     func body(content: Content) -> some View {
         content

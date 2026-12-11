@@ -2,75 +2,48 @@ import Foundation
 import SwiftData
 
 struct ClipboardRuntime {
-    let syncEnabled: Bool
     let container: ModelContainer
     let storage: StorageManager
 }
 
-enum ClipboardContainerFactoryError: LocalizedError {
-    case cloudStoreResetFailed(initialError: Error, resetError: Error)
-    case cloudStoreRecoveryFailed(initialError: Error, retryError: Error)
-
-    var errorDescription: String? {
-        switch self {
-        case let .cloudStoreResetFailed(initialError, resetError):
-            return "iCloud 本地缓存重置失败。初始错误：\(initialError.localizedDescription)；重置错误：\(resetError.localizedDescription)"
-        case let .cloudStoreRecoveryFailed(initialError, retryError):
-            return "iCloud 本地缓存已重建，但云容器仍无法启动。初始错误：\(initialError.localizedDescription)；重试错误：\(retryError.localizedDescription)"
-        }
-    }
-}
-
 final class ClipboardModelContainerFactory: @unchecked Sendable {
     static let shared = ClipboardModelContainerFactory()
-    static let cloudKitContainerIdentifier = "iCloud.com.gangz1o.clipaste"
+    /// 仅保留本地库。配置名保留下来用于区分容器来源（诊断/日志）。
+    static let localStoreConfigurationName = "ClipboardLocalStore"
+    private static let legacyCloudStoreConfigurationName = "ClipboardCloudStore"
 
     private init() {}
 
-    func makeRuntime(syncEnabled: Bool) throws -> ClipboardRuntime {
-        do {
-            return try buildRuntime(syncEnabled: syncEnabled)
-        } catch {
-            guard syncEnabled else { throw error }
-
-            let initialError = error
-
-            do {
-                try Self.resetStoreArtifacts(at: Self.cloudStoreURL)
-            } catch {
-                throw ClipboardContainerFactoryError.cloudStoreResetFailed(
-                    initialError: initialError,
-                    resetError: error
-                )
-            }
-
-            do {
-                return try buildRuntime(syncEnabled: syncEnabled)
-            } catch {
-                throw ClipboardContainerFactoryError.cloudStoreRecoveryFailed(
-                    initialError: initialError,
-                    retryError: error
-                )
-            }
-        }
+    func makeRuntime() throws -> ClipboardRuntime {
+        let container = try makeContainer()
+        let storage = StorageManager(modelContainer: container)
+        return ClipboardRuntime(container: container, storage: storage)
     }
 
-    func makeContainer(syncEnabled: Bool) throws -> ModelContainer {
+    func makeContainer() throws -> ModelContainer {
         let schema = Schema([ClipboardRecord.self, ClipboardGroupModel.self])
         let configuration = ModelConfiguration(
-            syncEnabled ? "ClipboardCloudStore" : "ClipboardLocalStore",
+            Self.localStoreConfigurationName,
             schema: schema,
-            url: syncEnabled ? Self.cloudStoreURL : Self.localStoreURL,
-            cloudKitDatabase: syncEnabled ? .automatic : .none
+            url: Self.localStoreURL,
+            cloudKitDatabase: .none
         )
 
         return try ModelContainer(for: schema, configurations: [configuration])
     }
 
-    private func buildRuntime(syncEnabled: Bool) throws -> ClipboardRuntime {
-        let container = try makeContainer(syncEnabled: syncEnabled)
-        let storage = StorageManager(modelContainer: container)
-        return ClipboardRuntime(syncEnabled: syncEnabled, container: container, storage: storage)
+    /// 打开历史 iCloud 同步库（配置名沿用旧值，避免与旧库元数据不一致）。
+    /// 同步功能已移除，此方法只用于把旧库数据一次性导出合并到本地库。
+    func makeLegacyCloudContainer() throws -> ModelContainer {
+        let schema = Schema([ClipboardRecord.self, ClipboardGroupModel.self])
+        let configuration = ModelConfiguration(
+            Self.legacyCloudStoreConfigurationName,
+            schema: schema,
+            url: Self.legacyCloudStoreURL,
+            cloudKitDatabase: .none
+        )
+
+        return try ModelContainer(for: schema, configurations: [configuration])
     }
 
     private static var applicationSupportDirectory: URL {
@@ -101,24 +74,8 @@ final class ClipboardModelContainerFactory: @unchecked Sendable {
         storesDirectory.appendingPathComponent("clipboard-local.store", isDirectory: false)
     }
 
-    static var cloudStoreURL: URL {
+    /// 历史 iCloud 同步库路径。同步功能已移除，仅用于一次性把旧数据合并回本地库。
+    static var legacyCloudStoreURL: URL {
         storesDirectory.appendingPathComponent("clipboard-cloud.store", isDirectory: false)
-    }
-
-    private static func resetStoreArtifacts(at storeURL: URL) throws {
-        let fileManager = FileManager.default
-        let directoryURL = storeURL.deletingLastPathComponent()
-        let storePrefix = storeURL.lastPathComponent
-
-        guard fileManager.fileExists(atPath: directoryURL.path) else { return }
-
-        let candidateURLs = try fileManager.contentsOfDirectory(
-            at: directoryURL,
-            includingPropertiesForKeys: nil
-        )
-
-        for candidateURL in candidateURLs where candidateURL.lastPathComponent.hasPrefix(storePrefix) {
-            try fileManager.removeItem(at: candidateURL)
-        }
     }
 }

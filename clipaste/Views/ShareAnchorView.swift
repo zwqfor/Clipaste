@@ -9,7 +9,10 @@ import AppKit
 /// 确保分享面板精确弹出在卡片上方。
 struct ShareableModifier: ViewModifier {
     let item: ClipboardItem
-    @ObservedObject var viewModel: ClipboardViewModel
+    // ⚡️ 不再整卡观察 ViewModel：分享目标 ID 由父视图以值传入，
+    // 只有分享事件发生时才触发重渲染。
+    let viewModel: ClipboardViewModel
+    let sharingTargetID: UUID?
 
     /// 存储捕获到的 NSView 引用
     private class AnchorStore {
@@ -24,8 +27,8 @@ struct ShareableModifier: ViewModifier {
                 AnchorCapture(itemId: item.id.uuidString)
                     .allowsHitTesting(false)
             )
-            // 监听 sharingItem 变化
-            .onChange(of: viewModel.sharingItem?.id) { _, newId in
+            // 监听分享目标变化
+            .onChange(of: sharingTargetID) { _, newId in
                 guard newId == item.id else { return }
                 showSharePicker()
             }
@@ -152,8 +155,8 @@ private struct AnchorCapture: NSViewRepresentable {
 // MARK: - View Extensions
 
 extension View {
-    func shareable(item: ClipboardItem, viewModel: ClipboardViewModel) -> some View {
-        modifier(ShareableModifier(item: item, viewModel: viewModel))
+    func shareable(item: ClipboardItem, viewModel: ClipboardViewModel, sharingTargetID: UUID?) -> some View {
+        modifier(ShareableModifier(item: item, viewModel: viewModel, sharingTargetID: sharingTargetID))
     }
 }
 
@@ -161,10 +164,11 @@ extension View {
 struct OptionalShareModifier: ViewModifier {
     let item: ClipboardItem
     let viewModel: ClipboardViewModel?
+    let sharingTargetID: UUID?
 
     func body(content: Content) -> some View {
         if let viewModel {
-            content.shareable(item: item, viewModel: viewModel)
+            content.shareable(item: item, viewModel: viewModel, sharingTargetID: sharingTargetID)
         } else {
             content
         }

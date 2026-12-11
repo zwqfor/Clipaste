@@ -40,8 +40,12 @@ final class ClipboardViewModel: ObservableObject {
         let targetSize: CGSize
     }
 
-    @Published var items: [ClipboardItem] = []
-    @Published var displayedItemIDs: [UUID] = []
+    @Published var items: [ClipboardItem] = [] {
+        didSet { displayedItemsCacheValid = false }
+    }
+    @Published var displayedItemIDs: [UUID] = [] {
+        didSet { displayedItemsCacheValid = false }
+    }
     @Published var searchInput: String = ""
     @Published var activeSearchQuery: String = ""
     @Published var currentFilter: ClipboardContentType? = nil
@@ -92,6 +96,10 @@ final class ClipboardViewModel: ObservableObject {
     var historyLoadTask: Task<Void, Never>? = nil
     var itemIndexByID: [UUID: Int] = [:]
     var itemIndexByHash: [String: Int] = [:]
+    // ⚡️ displayedItems 缓存：一次 body 评估会被 isEmpty 判断/传参/footer 计数等多次读取，
+    // 避免每次都 O(N) 重建大 struct 数组；items/displayedItemIDs 变化时自动失效。
+    var cachedDisplayedItems: [ClipboardItem] = []
+    var displayedItemsCacheValid = false
     var operationNoticeHideTask: Task<Void, Never>? = nil
     var suppressedPasteItemIDs: Set<UUID> = []
     let settingsViewModel: SettingsViewModel

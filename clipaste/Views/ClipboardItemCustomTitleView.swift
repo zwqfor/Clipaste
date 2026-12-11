@@ -3,7 +3,8 @@ import SwiftUI
 
 struct ClipboardItemCustomTitleView: View {
     let item: ClipboardItem
-    @ObservedObject var viewModel: ClipboardViewModel
+    // ⚡️ 仅在双击回调中使用 viewModel，无需观察其发布状态
+    let viewModel: ClipboardViewModel
     let font: Font
     let textColor: Color
     @State private var isHovering = false

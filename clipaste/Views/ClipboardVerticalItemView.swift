@@ -13,8 +13,16 @@ struct ClipboardVerticalItemView: View {
     }
 
     let item: ClipboardItem
-    @ObservedObject var viewModel: ClipboardViewModel
+    // ⚡️ 行视图不再整体观察 ViewModel：展示所需状态全部由父视图以值传入，
+    // viewModel 仅供动作回调使用。搜索/选中/modifier 变化时只有输入真正变化的行才重渲染。
+    let viewModel: ClipboardViewModel
     let quickPasteIndex: Int?
+    var isSelected: Bool = false
+    var searchHighlight: String = ""
+    var isQuickPasteModifierHeld: Bool = false
+    var quickPasteModifier: ModifierKey = .command
+    var isQuickLookPresented: Bool = false
+    var sharingTargetID: UUID? = nil
     let onHoverChange: ((Bool) -> Void)?
 
     @AppStorage("clipboardLayout") private var clipboardLayout: AppLayoutMode = .horizontal
@@ -25,10 +33,6 @@ struct ClipboardVerticalItemView: View {
 
     private var isCompact: Bool {
         clipboardLayout == .compact
-    }
-
-    private var isSelected: Bool {
-        viewModel.selectedItemIDs.contains(item.id)
     }
 
     /// 颜色嗅探结果：使用极速短路版本，超过 100 字符跳过正则
@@ -49,7 +53,7 @@ struct ClipboardVerticalItemView: View {
     }
 
     private var showsQuickPasteBadge: Bool {
-        quickPasteNumber != nil && viewModel.isQuickPasteModifierHeld
+        quickPasteNumber != nil && isQuickPasteModifierHeld
     }
 
     private var richTextTaskKey: String {
@@ -121,7 +125,7 @@ struct ClipboardVerticalItemView: View {
             }
             .background { quickPasteShortcutBackground }
             // 分享锚点：用 background 捕获 NSView + onChange 触发分享
-            .shareable(item: item, viewModel: viewModel)
+            .shareable(item: item, viewModel: viewModel, sharingTargetID: sharingTargetID)
             .clipboardContextMenu(for: item, viewModel: viewModel)
             .onHover { hovering in
                 withAnimation(.easeInOut(duration: 0.1)) {
@@ -140,9 +144,9 @@ struct ClipboardVerticalItemView: View {
             // 空格键 QuickLook：以本卡片为锚点弹出原生气泡预览
             .popover(
                 isPresented: Binding(
-                    get: { viewModel.quickLookItem?.id == item.id },
+                    get: { isQuickLookPresented },
                     set: { isShowing in
-                        if !isShowing, viewModel.quickLookItem?.id == item.id {
+                        if !isShowing, isQuickLookPresented {
                             viewModel.dismissQuickLook()
                         }
                     }
@@ -168,7 +172,7 @@ struct ClipboardVerticalItemView: View {
                     if item.fileRepresentsImage {
                         if !isCompact {
                             ClipboardFileThumbnailView(fileURL: fileURL, maxPixelSize: 160) {
-                                Image(nsImage: NSWorkspace.shared.icon(forFile: displayPath))
+                                Image(nsImage: FileIconCache.icon(forFile: displayPath))
                                     .resizable()
                                     .aspectRatio(contentMode: .fit)
                                     .frame(width: 36, height: 36)
@@ -191,7 +195,7 @@ struct ClipboardVerticalItemView: View {
                         // ── 文件类型：系统原生图标 + 文件名 + 路径 ──────────────
                         if !isCompact {
                             HStack(spacing: 10) {
-                                Image(nsImage: NSWorkspace.shared.icon(forFile: displayPath))
+                                Image(nsImage: FileIconCache.icon(forFile: displayPath))
                                     .resizable()
                                     .aspectRatio(contentMode: .fit)
                                     .frame(width: 36, height: 36)
@@ -253,7 +257,7 @@ struct ClipboardVerticalItemView: View {
                         if !isCompact {
                             VStack(alignment: .leading, spacing: 2) {
                                 if let title = item.linkTitle, !title.isEmpty {
-                                    HighlightedText(text: title, highlight: viewModel.activeSearchQuery)
+                                    HighlightedText(text: title, highlight: searchHighlight)
                                         .font(.system(size: 13, weight: .medium))
                                         .lineLimit(1)
                                         .truncationMode(.tail)
@@ -263,7 +267,7 @@ struct ClipboardVerticalItemView: View {
                                         .lineLimit(1)
                                         .truncationMode(.tail)
                                 } else {
-                                    HighlightedText(text: previewText, highlight: viewModel.activeSearchQuery)
+                                    HighlightedText(text: previewText, highlight: searchHighlight)
                                         .lineLimit(2)
                                         .truncationMode(.tail)
                                         .foregroundColor(.blue)
@@ -295,7 +299,7 @@ struct ClipboardVerticalItemView: View {
                                 .lineLimit(isCompact ? 1 : 2)
                                 .multilineTextAlignment(.leading)
                         } else {
-                            HighlightedText(text: previewText, highlight: viewModel.activeSearchQuery)
+                            HighlightedText(text: previewText, highlight: searchHighlight)
                                 .lineLimit(isCompact ? 1 : 2)
                                 .multilineTextAlignment(.leading)
                         }
@@ -322,14 +326,14 @@ struct ClipboardVerticalItemView: View {
                     quickPasteInlineLabel
                 }
                 .padding(.top, 4)
-                .help(item.timestamp.formatted(date: .complete, time: .standard))
+                .help(item.timestamp.fullTooltipString)
                 .frame(minWidth: 44, maxHeight: .infinity, alignment: .topTrailing)
             } else {
                 // Compact: just show time on the right
                 Text(item.timestamp.timeString)
                     .font(.system(size: 10))
                     .foregroundColor(timeTextColor)
-                    .help(item.timestamp.formatted(date: .complete, time: .standard))
+                    .help(item.timestamp.fullTooltipString)
             }
         }
     }
@@ -339,7 +343,7 @@ struct ClipboardVerticalItemView: View {
         if let quickPasteIndex {
             QuickPasteShortcutHost(
                 shortcutIndex: quickPasteIndex,
-                modifierKey: viewModel.quickPasteModifier
+                modifierKey: quickPasteModifier
             ) {
                 viewModel.pasteToActiveApp(item: item)
             }
@@ -350,7 +354,7 @@ struct ClipboardVerticalItemView: View {
     private var quickPasteInlineLabel: some View {
         if let quickPasteNumber, showsQuickPasteBadge {
             QuickPasteShortcutBadge(
-                modifierKey: viewModel.quickPasteModifier,
+                modifierKey: quickPasteModifier,
                 number: quickPasteNumber,
                 color: timeTextColor
             )
@@ -412,7 +416,7 @@ struct ClipboardDragPreview: View {
             } else if item.contentType == .fileURL, let fileURL = item.resolvedFileURL {
                 // File type: show native file icon
                 let displayPath = item.fileDisplayPath ?? fileURL.path
-                Image(nsImage: NSWorkspace.shared.icon(forFile: displayPath))
+                Image(nsImage: FileIconCache.icon(forFile: displayPath))
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .frame(width: 40, height: 40)

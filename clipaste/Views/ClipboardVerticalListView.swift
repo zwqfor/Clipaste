@@ -88,6 +88,12 @@ struct ClipboardVerticalListView: View {
                             item: item,
                             viewModel: viewModel,
                             quickPasteIndex: index < 9 ? index : nil,
+                            isSelected: viewModel.selectedItemIDs.contains(item.id),
+                            searchHighlight: viewModel.activeSearchQuery,
+                            isQuickPasteModifierHeld: viewModel.isQuickPasteModifierHeld,
+                            quickPasteModifier: viewModel.quickPasteModifier,
+                            isQuickLookPresented: viewModel.quickLookItem?.id == item.id,
+                            sharingTargetID: viewModel.sharingItem?.id,
                             onHoverChange: { isHovering in
                                 previewPanelViewModel.handleHoverChange(
                                     for: item,

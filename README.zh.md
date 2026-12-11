@@ -22,7 +22,6 @@ Clipaste 是一个基于 **SwiftUI** 和 **SwiftData** 构建的 macOS 剪贴板
 - 🐸 后台自动ocr识别图片内容，支持搜索图片内文字
 - 🔄 可迁移 **Paste**、**PasteNow**、**iCopy** 的历史数据
 - ↔️ UI 同时支持横向和纵向布局
-- ☁️ 支持可选的 iCloud / CloudKit 同步
 - 💕 开源免费
 
 ## 🧩 预览
@@ -74,7 +73,6 @@ Clipaste 支持从以下应用迁移历史数据：
 
 - **SwiftUI**：界面构建
 - **SwiftData**：存储与迁移
-- **CloudKit**：可选同步能力
 - 原生 macOS 应用架构
 
 ## 🖥️ 系统要求
@@ -104,13 +102,12 @@ brew upgrade --cask gangz1o-clipaste
 ## 🛠️ 本地构建
 
 1. 用 Xcode 打开 `clipaste.xcodeproj`
-2. 如果你要在本地运行带 iCloud / Push entitlement 的版本，请选择你自己的签名团队
+2. 选择你自己的签名团队
 3. 直接构建运行
 
 如果你 fork 这个项目并准备自行发布，还需要替换你自己的：
 
 - Bundle Identifier
-- iCloud Container
 - Apple 签名配置
 
 ## 🚢 发布

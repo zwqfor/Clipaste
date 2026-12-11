@@ -15,7 +15,13 @@ struct ClipboardHorizontalView: View {
                         ClipboardCardView(
                             item: item,
                             viewModel: viewModel,
-                            quickPasteIndex: index < 9 ? index : nil
+                            quickPasteIndex: index < 9 ? index : nil,
+                            isSelected: viewModel.selectedItemIDs.contains(item.id),
+                            searchHighlight: viewModel.activeSearchQuery,
+                            isQuickPasteModifierHeld: viewModel.isQuickPasteModifierHeld,
+                            quickPasteModifier: viewModel.quickPasteModifier,
+                            isQuickLookPresented: viewModel.quickLookItem?.id == item.id,
+                            sharingTargetID: viewModel.sharingItem?.id
                         )
                             .id(item.id)
                             .contentShape(RoundedRectangle(cornerRadius: 16))

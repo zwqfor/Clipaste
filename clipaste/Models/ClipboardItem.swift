@@ -224,32 +224,10 @@ extension ClipboardItem {
     }
 
     func hash(into hasher: inout Hasher) {
+        // ⚡️ 只哈希稳定身份：ForEach diff / Set 操作高频调用 hash，
+        // 组合 rawText、searchableText、linkIconData 等大字段会带来无谓开销。
+        // 哈希碰撞由下方全字段 == 兜底，正确性不受影响。
         hasher.combine(id)
-        hasher.combine(contentType)
-        hasher.combine(contentHash)
-        hasher.combine(textPreview)
-        hasher.combine(searchableText)
-        hasher.combine(sourceBundleIdentifier)
-        hasher.combine(appName)
-        hasher.combine(appIconName)
-        hasher.combine(timestamp)
-        hasher.combine(rawText)
-        hasher.combine(hasImagePreview)
-        hasher.combine(hasImageData)
-        hasher.combine(imageUTType)
-        hasher.combine(imagePixelWidth)
-        hasher.combine(imagePixelHeight)
-        hasher.combine(fileURL)
-        hasher.combine(resolvedFileURL)
-        hasher.combine(fileDisplayPath)
-        hasher.combine(fileDisplayName)
-        hasher.combine(fileRepresentsImage)
-        hasher.combine(groupIDs)
-        hasher.combine(customTitle)
-        hasher.combine(linkTitle)
-        hasher.combine(linkIconData)
-        hasher.combine(isPinned)
-        hasher.combine(hasRTF)
     }
 }
 
